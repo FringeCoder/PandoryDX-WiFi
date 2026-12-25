@@ -15,7 +15,19 @@ running() { pidof "$1" > /dev/null 2>&1; }
 ids() { for D in "$SYS"/bus/usb/devices/*; do [ -f "$D/idVendor" ] && echo "$(cat "$D/idVendor"):$(cat "$D/idProduct") $D"; done; }
 # sticks with the AIC8800D80 chip: first a small disk (a69c:57xx), then waiting for its program (a69c:8d80), then ready
 READY='^(368b:8d8[3458]|a69c:8d8[13]|2357:014[bef]|2604:001f) '
-stick() { ids | grep -E "^a69c:(57..|8d80) |$READY" | head -n 1; }
+aic() { ids | grep -E "^a69c:(57..|8d80) |$READY" | head -n 1; }
+# UNTESTED: sticks with other chips. other/sticks.txt says which driver belongs to which USB number
+driver() { tr -d '\r' < "$T/other/sticks.txt" 2> /dev/null | sed -n "s/^$1 //p" | head -n 1; }
+other() { ids | while read -r A B; do [ -n "$(driver "$A")" ] && { echo "$A $B"; break; }; done; }
+stick() { S1=$(aic); [ -n "$S1" ] || S1=$(other); [ -n "$S1" ] && echo "$S1"; }
+parts() {    # the files a driver needs, in the right order
+    case "$1" in
+        mt7601u) echo "mac80211 mt7601u";;
+        rt2800usb) echo "mac80211 rt2x00lib rt2x00usb rt2800lib rt2800usb";;
+        rtl8192cu) echo "mac80211 rtlwifi rtl_usb rtl8192c-common rtl8192cu";;
+    esac
+}
+LOADED="rtl8192cu rtl8192c_common rtl_usb rtlwifi rt2800usb rt2800lib rt2x00usb rt2x00lib mt7601u mac80211 aic8800_fdrv aic_load_fw"      # to unload, last one first
 dev() { for D in "$SYS"/class/net/*; do [ -e "$D/phy80211" ] && echo "${D##*/}"; done | head -n 1; }
 get() { tr -d '\r' < "$C" | sed -n "s/^$1=//p" | head -n 1; }
 kern() { { echo "--- kernel"; dmesg | tail -n "$1"; echo "---"; } >> "$L"; }
@@ -28,6 +40,8 @@ load() { "$T/boxtool" insmod "$@" >> "$L" 2>&1 || { WHY="${1##*/} did not load";
 device() {      # find the stick, switch it to wifi mode, load the driver
     IF=$(dev); [ -n "$IF" ] && return 0
     N=0; while [ -z "$(stick)" ]; do N=$((N+1)); [ "$N" -ge "${WAIT:-40}" ] && { WHY="wifi stick not found"; return 1; }; nap 1; done
+    [ -n "$(aic)" ] || { device_other; return; }
+    [ -s "$T/fw/fmacfw_8800d80_u02.bin" ] || fail "the firmware files are missing, see the README"
     if stick | grep -q '^a69c:57'; then      # the stick first shows itself as a small disk with Windows drivers
         nap 3; P=$(stick | cut -d' ' -f2)
         for B in "$P"/*/host*/target*/*/block/*; do
@@ -43,6 +57,16 @@ device() {      # find the stick, switch it to wifi mode, load the driver
     # after getting its program the stick comes back with its own number
     N=0; while ! stick | grep -qE "$READY"; do N=$((N+1)); [ "$N" -ge 15 ] && { WHY="the wifi stick did not accept its program"; return 1; }; nap 1; done
     nap 1; load "$T/aic8800_fdrv.ko" ps_on=0 || return 1
+    N=0; while IF=$(dev); [ -z "$IF" ]; do N=$((N+1)); [ "$N" -ge 20 ] && { WHY="no wifi device appeared"; return 1; }; nap 1; done
+}
+
+device_other() {        # UNTESTED: sticks with another chip than the AIC8800D80
+    S=$(stick); W=$(driver "${S%% *}"); say "stick: $S, driver $W (not tested)"
+    [ -n "$(parts "$W")" ] || { WHY="no driver for this wifi stick"; return 1; }
+    # where the kernel looks for firmware. printf: a line end would become part of the name
+    printf '%s' "$T/other/fw" > "$SYS/module/firmware_class/parameters/path" || { WHY="could not set the firmware folder"; return 1; }
+    load "$T/cfg80211.ko" || return 1
+    for M1 in $(parts "$W"); do load "$T/other/$M1.ko" || return 1; done
     N=0; while IF=$(dev); [ -z "$IF" ]; do N=$((N+1)); [ "$N" -ge 20 ] && { WHY="no wifi device appeared"; return 1; }; nap 1; done
 }
 
@@ -71,7 +95,7 @@ join() {        # log in to the network and get an address
 restart_stick() {   # unload the driver and let the stick start again
     say "restarting the wifi stick"
     for P in udhcpc wpa_supplicant; do killall "$P" 2> /dev/null; done; nap 1
-    for M1 in aic8800_fdrv aic_load_fw; do grep -q "^$M1 " "${MODULES:-/proc/modules}" && { limit 25 rmmod "$M1" || { WHY="the driver is stuck: switch the power off for 10 seconds"; return 1; }; }; done
+    for M1 in $LOADED; do grep -q "^$M1 " "${MODULES:-/proc/modules}" && { limit 25 rmmod "$M1" || { WHY="the driver is stuck: switch the power off for 10 seconds"; return 1; }; }; done
     X=$(stick); [ -n "$X" ] || return 0
     P=${X#* }; WAS=$(cat "$P/devnum")
     # this stick starts again by itself when its USB port goes to sleep
@@ -94,7 +118,6 @@ trap 'cat "$L" >> "$H"; echo "==========" >> "$H"; sync; rm -f "$R.pid"' EXIT
 
 show "Starting wifi..." "" "This takes about a minute"
 [ -s "$C" ] || fail "pandory_config/wifi.txt is missing"
-[ -s "$T/fw/fmacfw_8800d80_u02.bin" ] || fail "the firmware files are missing, see the README"
 NAME=$(get name); PASS=$(get password); WEB=$(get web_password); CC=$(get country)
 [ -n "$NAME" ] || fail "fill in name= in wifi.txt"
 [ "${#WEB}" -ge 4 ] || fail "fill in web_password= in wifi.txt, at least 4 characters"

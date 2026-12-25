@@ -26,16 +26,34 @@ The driver is made for that one kernel version. On a box with another version it
 
 ### The WiFi stick
 
-You need a USB stick with the **AIC8800D80** chip. The brand on the box says little: makers use different chips under the same name.
+Best choice: a USB stick with the **AIC8800D80** chip. It is the only chip tested on a real box. The brand on the box says little: makers use different chips under the same name.
+
+**Check your stick in Windows:** plug it in and open *Device Manager > Network adapters > your stick > Properties > Details > Hardware Ids*. `VID_368B&PID_8D85` means `368B:8D85`.
 
 | WiFi stick | USB number | Status |
 |---|---|---|
 | UGREEN AX900 WiFi 6 (AIC version) | `368B:8D85` | **Works**, tested |
 | Other sticks with the AIC8800D80 chip | `A69C:8D80`, `A69C:8D81`, `A69C:8D83`, `368B:8D83`, `368B:8D84`, `368B:8D88` | Should work, not tested |
 | Some TP-Link, Mercury, Fast and Tenda sticks | `2357:014E`, `2357:014B`, `2357:014F`, `2604:001F` | In the driver's list, not tested |
-| Sticks with a Realtek or MediaTek chip | for example `0BDA:....` | No. Some UGREEN AX900 sticks have a Realtek chip |
 
-**Check your stick in Windows:** plug it in and open *Device Manager > Network adapters > your stick > Properties > Details > Hardware Ids*. `VID_368B&PID_8D85` means `368B:8D85`.
+#### Other chips: UNTESTED
+
+Drivers for these older chips are included, but **nobody has tried them on a real box yet**. The drivers load in an emulated copy of the box's kernel. If they really give WiFi is unknown.
+
+| Chip | USB number, for example | WiFi | Status |
+|---|---|---|---|
+| MediaTek MT7601U | `148F:7601` | 2.4 GHz | **Untested** |
+| Ralink RT5370, RT3070, RT3072, RT2870 | `148F:5370`, `148F:3070`, `148F:3072`, `148F:2870` | 2.4 GHz | **Untested** |
+| Ralink RT5572 | `148F:5572` | 2.4 and 5 GHz | **Untested** |
+| Realtek RTL8188CUS, RTL8192CU | `0BDA:8176`, `0BDA:8178` | 2.4 GHz | **Untested** |
+
+These need no firmware download: skip step 2. The full list of USB numbers is in [`sticks.txt`](stick/pandory_config/wifi/other/sticks.txt).
+
+**Did you try one?** Please open an issue with the USB number and whether it worked. Add `wifi-log.txt`, but remove your network name first.
+
+#### Not supported
+
+All other chips, including Realtek RTL8188EU, RTL8811, RTL8812 and RTL8821, and other WiFi 6 chips. Some UGREEN AX900 sticks have a Realtek chip instead of the AIC chip.
 
 ### The USB hub
 
@@ -60,6 +78,8 @@ You need a Windows, Mac or Linux computer and the FAT32 USB stick with your game
 > **Does your USB stick already have a `pandory` folder?** Then PandoryDX itself runs from your stick. Don't overwrite that folder: leave out the `pandory` folder from this project and start WiFi by hand with **wifi-on**.
 
 ### 2. Get the firmware
+
+Only for sticks with the AIC8800D80 chip. For the untested chips the firmware is already included.
 
 The WiFi stick needs firmware from its maker. It is not included, because it comes without a clear licence to share it.
 
@@ -128,6 +148,7 @@ The screen shows why. The same text is in `pandory_config/wifi-log.txt` (last ru
 | Message | What to do |
 |---|---|
 | `wifi stick not found` | Check the USB number of your stick, try another port or a powered hub |
+| `no wifi device appeared` | With an untested chip: the driver probably does not work with your stick. Please open an issue |
 | `the firmware files are missing` | See step 2 |
 | `... did not load` | The box probably has another kernel version |
 | `the wifi stick did not accept its program` | Compare the firmware files with `SHA256SUMS.txt`. Switch the power off for 10 seconds |
@@ -159,6 +180,7 @@ The logs don't contain your WiFi password, but they can show your network name. 
 | `roms_pandory/scripts/wifi-on.sh` | Switches the stick to WiFi mode, loads the driver, logs in, starts the web page and SSH |
 | `wifi-watch.sh` | Checks and repairs the connection |
 | `cfg80211.ko`, `aic_load_fw.ko`, `aic8800_fdrv.ko` | WiFi for kernel 4.4.159 |
+| `other/` | Untested: drivers and firmware for other chips, and `sticks.txt` that says which USB number needs which driver |
 | `wpa_supplicant`, `dropbear` | WiFi login and SSH |
 | `boxweb`, `boxshow`, `boxtool` | Web page, text on the screen, small helper |
 
@@ -173,7 +195,8 @@ On Ubuntu 24.04:
 
 This project is under the GNU GPL version 2, see [LICENSE](LICENSE). It includes programs by others, under their own licences (see [licenses](licenses)):
 
-- [Linux kernel for Rockchip](https://github.com/rockchip-linux/kernel), commit `8f3cd5ef`: `cfg80211.ko`, GPL version 2.
+- [Linux kernel for Rockchip](https://github.com/rockchip-linux/kernel), commit `8f3cd5ef`: `cfg80211.ko` and the drivers in `other/`, GPL version 2.
+- Firmware in `other/fw`, unchanged from [linux-firmware](https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git): `rt2870.bin` and `mt7601u.bin` by Ralink/MediaTek, `rtl8192cufw*.bin` by Realtek. Not GPL, but free to share under the makers' terms, see the `LICENCE.*` files in [licenses](licenses).
 - AIC8800 driver by AICSemi, from [saarp/CM762_Driver](https://github.com/saarp/CM762_Driver), commit `c04c75d`: marked by its maker as GPL. Built with `src/compat-4.4.h`, otherwise unchanged.
 - [wpa_supplicant](https://w1.fi/wpa_supplicant/) 2.10, BSD licence.
 - [Dropbear](https://matt.ucc.asn.au/dropbear/dropbear.html) 2022.83, MIT-style licence, changed with `src/dropbear-box.patch`.
@@ -183,4 +206,4 @@ This project is under the GNU GPL version 2, see [LICENSE](LICENSE). It includes
 
 See also [PandoryDX-Amiga](https://github.com/FringeCoder/PandoryDX-Amiga), for Amiga games on the same box.
 
-This is an unofficial hobby project, not connected to Team Pandory, 3A, UGREEN or AICSemi. Use it at your own risk.
+This is an unofficial hobby project, not connected to Team Pandory, 3A, UGREEN, AICSemi, Ralink, MediaTek or Realtek. Use it at your own risk.

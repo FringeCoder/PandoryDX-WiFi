@@ -7,3 +7,4 @@ stick/pandory_config/wifi/box* binary
 stick/pandory_config/wifi/dropbear* binary
 stick/pandory_config/wifi/scp binary
 stick/pandory_config/wifi/wpa_supplicant binary
+*.bin binary

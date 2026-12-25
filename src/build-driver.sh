@@ -1,7 +1,7 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-only
-# Builds the kernel modules for the box: cfg80211 (from the kernel) and the AIC8800D80 driver.
-# Tested on Ubuntu 24.04. Needs: git make gcc gcc-arm-linux-gnueabihf bc bison flex libssl-dev, and about 3 GB.
+# Builds the kernel modules for the box: cfg80211 (from the kernel), the AIC8800D80 driver, and the untested drivers in other/.
+# Tested on Ubuntu 24.04. Needs: git make gcc gcc-arm-linux-gnueabihf bc bison flex libssl-dev kmod, and about 3 GB.
 set -e
 SRC="$(cd "$(dirname "$0")" && pwd)"; OUT="$SRC/../stick/pandory_config/wifi"; [ -n "$2" ] && OUT="$(cd "$2" && pwd)"
 W="${1:-/tmp/pandory-wifi-build}"; mkdir -p "$W/tc"; W="$(cd "$W" && pwd)"
@@ -19,3 +19,15 @@ km olddefconfig; km modules_prepare; km M=net/wireless modules
 D="$W/aic/Linux/aic8800_linux_driver/drivers/aic8800"
 km M="$D" CONFIG_PLATFORM_UBUNTU=n KCPPFLAGS="-include $SRC/compat-4.4.h" KBUILD_EXTRA_SYMBOLS="$W/k/net/wireless/Module.symvers" modules
 for M in "$W/k/net/wireless/cfg80211.ko" "$D/aic_load_fw/aic_load_fw.ko" "$D/aic8800_fdrv/aic8800_fdrv.ko"; do arm-linux-gnueabihf-strip --strip-debug -o "$OUT/${M##*/}" "$M"; echo "built ${M##*/}"; done
+
+# UNTESTED drivers for other chips, from the same kernel. Nothing may be switched on that changes the kernel itself (WIRELESS_EXT, LEDS_TRIGGERS).
+(cd "$W/k" && scripts/config -e WLAN -m MAC80211 -d MAC80211_LEDS -d MAC80211_DEBUGFS -d MAC80211_MESH -m RT2X00 -m RT2800USB -e RT2800USB_RT33XX -e RT2800USB_RT35XX \
+    -e RT2800USB_RT53XX -e RT2800USB_RT55XX -e WL_MEDIATEK -m MT7601U -m RTL_CARDS -m RTL8192CU -d RTLWIFI_DEBUG -d RTL8XXXU -d ATH_CARDS -d R8188EU)
+km olddefconfig; km modules_prepare
+! grep -E '^CONFIG_(WIRELESS_EXT|LEDS_TRIGGERS)=' "$W/k/.config" || { echo "wrong kernel settings"; exit 1; }
+for M in net/wireless net/mac80211 drivers/net/wireless; do km M=$M modules; done
+N="$W/k/drivers/net/wireless"; R="$N/realtek/rtlwifi"; mkdir -p "$OUT/other"
+for M in "$W/k/net/mac80211/mac80211.ko" "$N/mediatek/mt7601u/mt7601u.ko" "$N"/rt2x00/rt2x00lib.ko "$N"/rt2x00/rt2x00usb.ko "$N"/rt2x00/rt2800lib.ko "$N"/rt2x00/rt2800usb.ko \
+    "$R/rtlwifi.ko" "$R/rtl_usb.ko" "$R/rtl8192c/rtl8192c-common.ko" "$R/rtl8192cu/rtl8192cu.ko"; do arm-linux-gnueabihf-strip --strip-debug -o "$OUT/other/${M##*/}" "$M"; echo "built other/${M##*/}"; done
+# which USB number needs which driver
+for M in mt7601u rt2800usb rtl8192cu; do modinfo -F alias "$OUT/other/$M.ko" | sed -n "s/^usb:v\(....\)p\(....\).*/\1:\2/p" | tr A-F a-f | sed "s/\$/ $M/"; done | sort -u > "$OUT/other/sticks.txt"

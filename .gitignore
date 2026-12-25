@@ -5,3 +5,4 @@ ssh-host-key
 wifi-log*.txt
 wifi-history.txt
 wifi-address.txt
+!stick/pandory_config/wifi/other/fw/**/*.bin

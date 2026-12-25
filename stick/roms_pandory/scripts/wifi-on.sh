@@ -25,9 +25,10 @@ parts() {    # the files a driver needs, in the right order
         mt7601u) echo "mac80211 mt7601u";;
         rt2800usb) echo "mac80211 rt2x00lib rt2x00usb rt2800lib rt2800usb";;
         rtl8192cu) echo "mac80211 rtlwifi rtl_usb rtl8192c-common rtl8192cu";;
+        8812au|8821au|8821cu|88x2bu|8188eu) echo "$1";;      # Realtek's own drivers, complete in one file
     esac
 }
-LOADED="rtl8192cu rtl8192c_common rtl_usb rtlwifi rt2800usb rt2800lib rt2x00usb rt2x00lib mt7601u mac80211 aic8800_fdrv aic_load_fw"      # to unload, last one first
+LOADED="8812au 8821au 8821cu 88x2bu 8188eu rtl8192cu rtl8192c_common rtl_usb rtlwifi rt2800usb rt2800lib rt2x00usb rt2x00lib mt7601u mac80211 aic8800_fdrv aic_load_fw"      # to unload, last one first
 dev() { for D in "$SYS"/class/net/*; do [ -e "$D/phy80211" ] && echo "${D##*/}"; done | head -n 1; }
 get() { tr -d '\r' < "$C" | sed -n "s/^$1=//p" | head -n 1; }
 kern() { { echo "--- kernel"; dmesg | tail -n "$1"; echo "---"; } >> "$L"; }
@@ -37,18 +38,22 @@ limit() {   # limit SECONDS COMMAND...: a stuck driver must not hold up the scri
 }
 load() { "$T/boxtool" insmod "$@" >> "$L" 2>&1 || { WHY="${1##*/} did not load"; return 1; }; }
 
+no_disk() {     # some sticks first show themselves as a small disk with Windows drivers: eject it
+    nap 3; P=$(stick | cut -d' ' -f2)
+    for B in "$P"/*/host*/target*/*/block/*; do
+        [ -e "$B" ] || continue
+        DEV="/dev/${B##*/}"; for M in $(grep "^$DEV" /proc/mounts | cut -d' ' -f2); do umount "$M"; done
+        "$T/boxtool" eject "$DEV" >> "$L" 2>&1
+    done
+}
+
 device() {      # find the stick, switch it to wifi mode, load the driver
     IF=$(dev); [ -n "$IF" ] && return 0
     N=0; while [ -z "$(stick)" ]; do N=$((N+1)); [ "$N" -ge "${WAIT:-40}" ] && { WHY="wifi stick not found"; return 1; }; nap 1; done
     [ -n "$(aic)" ] || { device_other; return; }
     [ -s "$T/fw/fmacfw_8800d80_u02.bin" ] || fail "the firmware files are missing, see the README"
     if stick | grep -q '^a69c:57'; then      # the stick first shows itself as a small disk with Windows drivers
-        nap 3; P=$(stick | cut -d' ' -f2)
-        for B in "$P"/*/host*/target*/*/block/*; do
-            [ -e "$B" ] || continue
-            DEV="/dev/${B##*/}"; for M in $(grep "^$DEV" /proc/mounts | cut -d' ' -f2); do umount "$M"; done
-            "$T/boxtool" eject "$DEV" >> "$L" 2>&1
-        done
+        no_disk
         N=0; while [ -z "$(stick)" ] || stick | grep -q '^a69c:57'; do N=$((N+1)); [ "$N" -ge 15 ] && { WHY="the wifi stick did not switch to wifi mode"; return 1; }; nap 1; done
     fi
     say "stick: $(stick)"
@@ -61,12 +66,18 @@ device() {      # find the stick, switch it to wifi mode, load the driver
 }
 
 device_other() {        # UNTESTED: sticks with another chip than the AIC8800D80
-    S=$(stick); W=$(driver "${S%% *}"); say "stick: $S, driver $W (not tested)"
+    S=$(stick); W=$(driver "${S%% *}")
+    if [ "$W" = disk ]; then
+        no_disk
+        N=0; while S=$(stick); W=$(driver "${S%% *}"); [ -z "$W" ] || [ "$W" = disk ]; do N=$((N+1)); [ "$N" -ge 15 ] && { WHY="the wifi stick did not switch to wifi mode, or has an unknown chip"; return 1; }; nap 1; done
+    fi
+    say "stick: $S, driver $W (not tested)"
     [ -n "$(parts "$W")" ] || { WHY="no driver for this wifi stick"; return 1; }
     # where the kernel looks for firmware. printf: a line end would become part of the name
     printf '%s' "$T/other/fw" > "$SYS/module/firmware_class/parameters/path" || { WHY="could not set the firmware folder"; return 1; }
     load "$T/cfg80211.ko" || return 1
-    for M1 in $(parts "$W"); do load "$T/other/$M1.ko" || return 1; done
+    OPT=; case "$W" in 8*) OPT="rtw_power_mgnt=0 rtw_ips_mode=0";; esac      # no power saving
+    for M1 in $(parts "$W"); do load "$T/other/$M1.ko" $OPT || return 1; done
     N=0; while IF=$(dev); [ -z "$IF" ]; do N=$((N+1)); [ "$N" -ge 20 ] && { WHY="no wifi device appeared"; return 1; }; nap 1; done
 }
 

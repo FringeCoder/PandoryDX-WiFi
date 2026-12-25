@@ -38,7 +38,7 @@ Best choice: a USB stick with the **AIC8800D80** chip. It is the only chip teste
 
 #### Other chips: UNTESTED
 
-Drivers for these older chips are included, but **nobody has tried them on a real box yet**. The drivers load in an emulated copy of the box's kernel. If they really give WiFi is unknown.
+Drivers for these chips are included, but **nobody has tried them on a real box yet**. The drivers load in an emulated copy of the box's kernel. If they really give WiFi is unknown.
 
 | Chip | USB number, for example | WiFi | Status |
 |---|---|---|---|
@@ -46,6 +46,11 @@ Drivers for these older chips are included, but **nobody has tried them on a rea
 | Ralink RT5370, RT3070, RT3072, RT2870 | `148F:5370`, `148F:3070`, `148F:3072`, `148F:2870` | 2.4 GHz | **Untested** |
 | Ralink RT5572 | `148F:5572` | 2.4 and 5 GHz | **Untested** |
 | Realtek RTL8188CUS, RTL8192CU | `0BDA:8176`, `0BDA:8178` | 2.4 GHz | **Untested** |
+| Realtek RTL8188EU, RTL8188EUS | `0BDA:8179` | 2.4 GHz | **Untested** |
+| Realtek RTL8811AU, RTL8821AU | `0BDA:A811`, `0BDA:0811`, `0BDA:0821` | 2.4 and 5 GHz | **Untested** |
+| Realtek RTL8812AU | `0BDA:8812` | 2.4 and 5 GHz | **Untested** |
+| Realtek RTL8811CU, RTL8821CU | `0BDA:C811`, `0BDA:C820`, `0BDA:1A2B` at first | 2.4 and 5 GHz | **Untested** |
+| Realtek RTL8812BU, RTL8822BU | `0BDA:B812`, `0BDA:B82C` | 2.4 and 5 GHz | **Untested** |
 
 These need no firmware download: skip step 2. The full list of USB numbers is in [`sticks.txt`](stick/pandory_config/wifi/other/sticks.txt).
 
@@ -53,7 +58,7 @@ These need no firmware download: skip step 2. The full list of USB numbers is in
 
 #### Not supported
 
-All other chips, including Realtek RTL8188EU, RTL8811, RTL8812 and RTL8821, and other WiFi 6 chips. Some UGREEN AX900 sticks have a Realtek chip instead of the AIC chip.
+All other chips, including RTL8814AU, RTL8188FU, RTL8188GU and other WiFi 6 chips. Some UGREEN AX900 sticks have a Realtek chip instead of the AIC chip.
 
 ### The USB hub
 
@@ -153,6 +158,7 @@ The screen shows why. The same text is in `pandory_config/wifi-log.txt` (last ru
 | `... did not load` | The box probably has another kernel version |
 | `the wifi stick did not accept its program` | Compare the firmware files with `SHA256SUMS.txt`. Switch the power off for 10 seconds |
 | `the wifi stick is stuck`, `does not answer`, `the driver is stuck` | Switch the power off for 10 seconds, so the WiFi stick loses its power |
+| `... has an unknown chip` | The stick left its disk mode, but there is no driver for its chip |
 | `the wifi stick disappeared` | Use a hub with its own power supply |
 | `network not found` | Check `name=` in `wifi.txt` |
 | `login refused` | Check `password=`, or the signal is weak |
@@ -195,7 +201,8 @@ On Ubuntu 24.04:
 
 This project is under the GNU GPL version 2, see [LICENSE](LICENSE). It includes programs by others, under their own licences (see [licenses](licenses)):
 
-- [Linux kernel for Rockchip](https://github.com/rockchip-linux/kernel), commit `8f3cd5ef`: `cfg80211.ko` and the drivers in `other/`, GPL version 2.
+- [Linux kernel for Rockchip](https://github.com/rockchip-linux/kernel), commit `8f3cd5ef`: `cfg80211.ko` and the MediaTek, Ralink and RTL8192CU drivers in `other/`, GPL version 2.
+- Realtek's drivers, marked by their maker as GPL, with the firmware inside: [8821au](https://github.com/morrownr/8821au-20210708), [8812au](https://github.com/morrownr/8812au-20210820), [8821cu](https://github.com/morrownr/8821cu-20210916) and [88x2bu](https://github.com/morrownr/88x2bu-20210702), kept up to date by morrownr and others, and [8188eus](https://github.com/aircrack-ng/rtl8188eus) by aircrack-ng. The exact versions, and one small change in the last, are in `src/build-driver.sh`.
 - Firmware in `other/fw`, unchanged from [linux-firmware](https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git): `rt2870.bin` and `mt7601u.bin` by Ralink/MediaTek, `rtl8192cufw*.bin` by Realtek. Not GPL, but free to share under the makers' terms, see the `LICENCE.*` files in [licenses](licenses).
 - AIC8800 driver by AICSemi, from [saarp/CM762_Driver](https://github.com/saarp/CM762_Driver), commit `c04c75d`: marked by its maker as GPL. Built with `src/compat-4.4.h`, otherwise unchanged.
 - [wpa_supplicant](https://w1.fi/wpa_supplicant/) 2.10, BSD licence.

@@ -29,5 +29,23 @@ for M in net/wireless net/mac80211 drivers/net/wireless; do km M=$M modules; don
 N="$W/k/drivers/net/wireless"; R="$N/realtek/rtlwifi"; mkdir -p "$OUT/other"
 for M in "$W/k/net/mac80211/mac80211.ko" "$N/mediatek/mt7601u/mt7601u.ko" "$N"/rt2x00/rt2x00lib.ko "$N"/rt2x00/rt2x00usb.ko "$N"/rt2x00/rt2800lib.ko "$N"/rt2x00/rt2800usb.ko \
     "$R/rtlwifi.ko" "$R/rtl_usb.ko" "$R/rtl8192c/rtl8192c-common.ko" "$R/rtl8192cu/rtl8192cu.ko"; do arm-linux-gnueabihf-strip --strip-debug -o "$OUT/other/${M##*/}" "$M"; echo "built other/${M##*/}"; done
-# which USB number needs which driver
-for M in mt7601u rt2800usb rtl8192cu; do modinfo -F alias "$OUT/other/$M.ko" | sed -n "s/^usb:v\(....\)p\(....\).*/\1:\2/p" | tr A-F a-f | sed "s/\$/ $M/"; done | sort -u > "$OUT/other/sticks.txt"
+# UNTESTED: Realtek's own drivers, with their firmware inside
+realtek() {     # realtek NAME CONFIG REPOSITORY COMMIT [make options]
+    N1=$1; C1=$2; G="$W/realtek-$1"; U=$3; V=$4; shift 4
+    [ -d "$G" ] || { git clone "https://github.com/$U" "$G"; git -C "$G" checkout -q "$V"; }
+    # this one calls a function that kernel 4.4 doesn't have
+    [ "$N1" != 8188eu ] || sed -i -e 's/cfg80211_connect_bss(wdev_to_ndev(pwdev), cur_network->network.MacAddress, bss/cfg80211_connect_result(wdev_to_ndev(pwdev), cur_network->network.MacAddress/' \
+        -e 's/, GFP_ATOMIC, NL80211_TIMEOUT_UNSPECIFIED);/, GFP_ATOMIC);/' "$G/os_dep/linux/ioctl_cfg80211.c"
+    make -C "$W/k" M="$G" HOSTCFLAGS="-O2 -fcommon -w" -j"$(nproc)" \
+        KCFLAGS="-fno-pic -Wno-address-of-packed-member -Wno-missing-attributes -Wno-unused-result -Werror=incompatible-pointer-types -Werror=int-conversion -Werror=implicit-function-declaration -DCONFIG_LITTLE_ENDIAN -DCONFIG_IOCTL_CFG80211 -DRTW_USE_CFG80211_STA_EVENT" \
+        CONFIG_PLATFORM_AUTODETECT=n CONFIG_PLATFORM_I386_PC=n CONFIG_RTW_DEBUG=n CONFIG_WIFI_MONITOR=n "$C1=m" KSRC="$W/k" KVER=4.4.159 TopDIR="$G" \
+        KBUILD_EXTRA_SYMBOLS="$W/k/net/wireless/Module.symvers" "$@" modules
+    arm-linux-gnueabihf-strip --strip-debug -o "$OUT/other/$N1.ko" "$G/$N1.ko"; echo "built other/$N1.ko"
+}
+realtek 8821au CONFIG_RTL8821AU morrownr/8821au-20210708 1a819991f5b75e64dfcf922b96a6681f367cbba0
+realtek 8812au CONFIG_RTL8812AU morrownr/8812au-20210820 4722250273e4316daf9d8688e9916ea94c36a5ff
+realtek 8821cu CONFIG_RTL8821CU morrownr/8821cu-20210916 bda65aac150d2cde0df9603206eec23a6f3b77c4
+realtek 88x2bu CONFIG_RTL8822BU morrownr/88x2bu-20210702 418d71cc00cd18b4a671f8c49ecce9b19cbfd3c9
+realtek 8188eu CONFIG_RTL8188EU aircrack-ng/rtl8188eus af3bf004458f76b7aec33e9ba552cd382ed1f5c3 CONFIG_MP_INCLUDED=n
+# which USB number needs which driver. 0bda:1a2b is a Realtek stick that still shows itself as a disk
+{ echo "0bda:1a2b disk"; for M in mt7601u rt2800usb rtl8192cu 8821au 8812au 8821cu 88x2bu 8188eu; do modinfo -F alias "$OUT/other/$M.ko" | sed -n "s/^usb:v\(....\)p\(....\).*/\1:\2/p" | tr A-F a-f | sed "s/\$/ $M/"; done; } | sort -u > "$OUT/other/sticks.txt"

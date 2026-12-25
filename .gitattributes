@@ -1,0 +1,9 @@
+*.sh text eol=lf
+stick/pandory/pandory text eol=lf
+stick/pandory_config/wifi.txt -text
+*.patch -text
+*.ko binary
+stick/pandory_config/wifi/box* binary
+stick/pandory_config/wifi/dropbear* binary
+stick/pandory_config/wifi/scp binary
+stick/pandory_config/wifi/wpa_supplicant binary

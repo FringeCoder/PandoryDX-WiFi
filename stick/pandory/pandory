@@ -1,0 +1,22 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-only
+# Lives on the stick as pandory/pandory. The box runs it at start-up in place of the real Pandory.
+# It puts the real one (on the SD card) back in place, starts wifi in the background and goes on as usual.
+# Undo: delete the folder "pandory" from the stick.
+SD=/mnt/sdcard/pandory; T=/tmp; W=/media/usb0/roms_pandory/scripts/wifi-on.sh; MENU=/usr/bin/gamemenu
+if [ -n "$BOXTEST" ]; then SD="$BOXTEST/sd/pandory"; T="$BOXTEST/tmp"; W="$BOXTEST/usb/roms_pandory/scripts/wifi-on.sh"; MENU="$BOXTEST/gamemenu"; fi
+H="${W%/roms_pandory/*}/pandory_config/wifi-history.txt"
+if [ -s "$W" ]; then
+    (
+        trap '' HUP
+        echo "[$(cut -d. -f1 /proc/uptime)s] ===== the box started" >> "$H"
+        sleep "${WIFI_DELAY:-15}"
+        for I in 1 2 3; do AUTO=1 bash "$W" && break; sleep "${WIFI_AGAIN:-45}"; done
+    ) < /dev/null > /dev/null 2>&1 &
+fi
+if [ -s "$SD/pandory" ] && busybox cp -f "$SD/pandory" "$T/pandory.new" && chmod 775 "$T/pandory.new" && echo "$SD/" > "$T/pandory_root" && cd "$SD" && mv -f "$T/pandory.new" "$T/pandory"; then
+    exec "$T/pandory" "$@"
+fi
+# something is wrong with the SD card's Pandory: start the normal menu
+[ "$1" = gamemenu ] && shift
+exec "$MENU" "$@"

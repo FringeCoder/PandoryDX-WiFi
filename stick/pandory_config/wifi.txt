@@ -1,0 +1,9 @@
+# Wifi settings for the Pandora Box. Fill in the lines below and save.
+# name         = your wifi name, with the same capitals
+# password     = your wifi password
+# web_password = make one up: you need it to open the page for copying games
+# country      = your country in two capitals, for example NL, DE, GB or US
+name=
+password=
+web_password=
+country=

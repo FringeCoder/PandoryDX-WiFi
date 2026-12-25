@@ -1,0 +1,1 @@
+This folder starts wifi when the box starts. Delete the folder to stop that.

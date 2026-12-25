@@ -1,0 +1,7 @@
+src/page.h
+*.bin
+ssh-keys.txt
+ssh-host-key
+wifi-log*.txt
+wifi-history.txt
+wifi-address.txt

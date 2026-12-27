@@ -103,6 +103,42 @@ static void upload(int c, const char *d, const char *n, const char *start, size_
     if (bad == 2) return;
     msg(c, bad ? "500 Error" : "200 OK", bad ? "writing to the stick failed" : "ok");
 }
+/* ---- settings of one Amiga game: the same file as the menu of PandoryDX-Amiga uses, named after the size and last part of the zip ---- */
+#define SETDIR "pandory_config/amiga-settings"
+static int amigagame(const char *d, const char *n) { size_t l = strlen(n); return !strncmp(d, "roms_pandory/amiga", 18) && strcmp(d, "roms_pandory/amiga-trackball") && l > 4 && !strcasecmp(n + l - 4, ".zip"); }
+static int setfile(const char *d, const char *n, char *out, size_t max) {
+    static unsigned char b[4096]; char p[1000]; unsigned h = 2166136261u; struct stat s; ssize_t k, i; int f;
+    snprintf(p, sizeof p, "%s/%s/%s", root, d, n); f = open(p, O_RDONLY); if (f < 0) return 0;
+    if (fstat(f, &s) || !S_ISREG(s.st_mode) || !s.st_size) { close(f); return 0; }
+    lseek(f, s.st_size > (off_t)sizeof b ? s.st_size - (off_t)sizeof b : 0, SEEK_SET); k = read(f, b, sizeof b); close(f); if (k <= 0) return 0;
+    for (i = 0; i < k; i++) h = (h ^ b[i]) * 16777619u;
+    snprintf(out, max, "%s/" SETDIR "/%08x-%lld.txt", root, h, (long long)s.st_size); return 1;
+}
+static void getset(int c, const char *d, const char *n) {
+    char p[1000], b[2048]; int f; ssize_t k = 0;
+    if (!setfile(d, n, p, sizeof p)) { msg(c, "404 Not found", "this game is not there"); return; }
+    f = open(p, O_RDONLY); if (f >= 0) { k = read(f, b, sizeof b); close(f); if (k < 0) k = 0; }
+    reply(c, "200 OK", "text/plain; charset=utf-8", "", b, (size_t)k);
+}
+static void putset(int c, const char *d, const char *n, const char *start, size_t have, long long len) {
+    char p[1000], t[1010], b[2048]; size_t i, line = 0, fill = have; int f, ok, key = 1;
+    if (len < 0 || len > (long long)sizeof b || (long long)have > len) { msg(c, "400 Bad", "too long"); return; }
+    memcpy(b, start, have); while ((long long)fill < len) { ssize_t k = read(c, b + fill, (size_t)len - fill); if (k <= 0) return; fill += (size_t)k; }
+    for (i = 0; i < fill; i++) {                              /* only lines like name=value */
+        char x = b[i]; if (x == '\n') { if (key) break; key = 1; line = i + 1; continue; }
+        if (key && x == '=' && i > line) { key = 0; continue; }
+        if (key ? !(islower((unsigned char)x) || isdigit((unsigned char)x) || x == '_') : !(isalnum((unsigned char)x) || strchr(" _.%+-", x)) || !x) break; }
+    if (i < fill || (fill && b[fill - 1] != '\n')) { msg(c, "400 Bad", "not a setting"); return; }
+    if (!setfile(d, n, p, sizeof p)) { msg(c, "404 Not found", "this game is not there"); return; }
+    if (!fill) { if (unlink(p) && errno != ENOENT) msg(c, "500 Error", "cannot write to the stick"); else msg(c, "200 OK", "ok"); return; }
+    snprintf(t, sizeof t, "%s/pandory_config", root); mkdir(t, 0755); snprintf(t, sizeof t, "%s/" SETDIR, root); mkdir(t, 0755);
+    snprintf(t, sizeof t, "%s.tmp", p); f = open(t, O_WRONLY | O_CREAT | O_TRUNC, 0644); if (f < 0) { msg(c, "500 Error", "cannot write to the stick"); return; }
+    ok = write(f, b, fill) == (ssize_t)fill; if (fsync(f)) ok = 0;
+    if (close(f)) ok = 0;
+    if (ok && rename(t, p)) ok = 0;
+    if (!ok) unlink(t);
+    msg(c, ok ? "200 OK" : "500 Error", ok ? "ok" : "writing to the stick failed");
+}
 static char *header(char *h, const char *k) { size_t l = strlen(k); char *p = h; while ((p = strstr(p, "\r\n"))) { p += 2; if (!strncasecmp(p, k, l) && p[l] == ':') { p += l + 1; while (*p == ' ') p++; return p; } } return 0; }
 static int is(const char *p, const char *v) { size_t l = strlen(v); return p && !strncmp(p, v, l) && (p[l] == '\r' || !p[l]); }
 static void serve(int c) {
@@ -119,11 +155,14 @@ static void serve(int c) {
         if (!strcmp(path, "/")) reply(c, "200 OK", "text/html; charset=utf-8", "", (const char *)page_html, page_html_len);
         else if (!strcmp(path, "/folders")) folders(c);
         else if (!strcmp(path, "/list") && arg(q, "d", d, sizeof d) && okfolder(d)) list(c, d);
+        else if (!strcmp(path, "/settings") && arg(q, "d", d, sizeof d) && okfolder(d) && arg(q, "n", f, sizeof f) && okname(f) && amigagame(d, f)) getset(c, d, f);
         else msg(c, "404 Not found", "not found");
         return; }
     if (!mine) { msg(c, "403 Forbidden", "not allowed"); return; }        /* other web sites cannot send this header */
     if (!strcmp(h, "POST") && !strcmp(path, "/restart")) { msg(c, "200 OK", "ok"); shutdown(c, SHUT_WR); sync(); sleep(1); execlp("reboot", "reboot", (char *)0); return; }
-    if (strcmp(path, "/file") || !arg(q, "d", d, sizeof d) || !okfolder(d) || !arg(q, "n", f, sizeof f) || !okname(f)) { msg(c, "400 Bad", "this name or folder is not allowed"); return; }
+    int set = !strcmp(path, "/settings");
+    if ((!set && strcmp(path, "/file")) || !arg(q, "d", d, sizeof d) || !okfolder(d) || !arg(q, "n", f, sizeof f) || !okname(f) || (set && !amigagame(d, f))) { msg(c, "400 Bad", "this name or folder is not allowed"); return; }
+    if (set) { if (strcmp(h, "PUT")) msg(c, "405 No", "method"); else if (!p) msg(c, "411 Length", "no length"); else putset(c, d, f, e + 4, have, len); return; }
     if (!strcmp(h, "PUT")) { if (!p) msg(c, "411 Length", "no length"); else upload(c, d, f, e + 4, have, len); }
     else if (!strcmp(h, "DELETE")) { char t[1000]; snprintf(t, sizeof t, "%s/%s/%s", root, d, f); if (unlink(t)) msg(c, "500 Error", "cannot delete"); else msg(c, "200 OK", "ok"); }
     else msg(c, "405 No", "method");

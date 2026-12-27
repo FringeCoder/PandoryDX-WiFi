@@ -1,0 +1,386 @@
+diff --git a/Linux/aic8800_linux_driver/drivers/aic8800/aic8800_fdrv/aicwf_txrxif.c b/Linux/aic8800_linux_driver/drivers/aic8800/aic8800_fdrv/aicwf_txrxif.c
+index 679ee83..c9c91df 100644
+--- a/Linux/aic8800_linux_driver/drivers/aic8800/aic8800_fdrv/aicwf_txrxif.c
++++ b/Linux/aic8800_linux_driver/drivers/aic8800/aic8800_fdrv/aicwf_txrxif.c
+@@ -79,6 +79,58 @@ void rxbuff_queue_flush(struct aicwf_rx_priv* rx_priv)
+ }
+ #endif
+ 
++/* keep a reference: when a thread crashes, stopping it must still be safe */
++static struct task_struct *box_hold(struct task_struct *t)
++{
++    if (!IS_ERR(t))
++        get_task_struct(t);
++    return t;
++}
++
++static void box_stop(struct task_struct *t)
++{
++    kthread_stop(t);
++    put_task_struct(t);
++}
++
++/* skb_pull does nothing at all when there is less left */
++static void box_pull(struct sk_buff *skb, u32 n)
++{
++    skb_pull(skb, min_t(u32, n, skb->len));
++}
++
++/* a USB transfer can go wrong halfway: is the whole message there? */
++static bool box_rx_whole(struct sk_buff *skb)
++{
++    u32 len, need;
++    u8 type;
++
++    if (skb->len < 4)
++        goto bad;
++    len = skb->data[0] | (skb->data[1] << 8);
++    type = skb->data[2];
++    if ((type & USB_TYPE_CFG) != USB_TYPE_CFG) {
++        need = len + RX_HWHRD_LEN;
++        if (len < 10)
++            goto bad;
++    } else {
++        need = len + 4;
++        if ((type & 0x7f) == USB_TYPE_CFG_CMD_RSP) {
++            struct ipc_e2a_msg *m = (struct ipc_e2a_msg *)(skb->data + 4);
++            if (len < 8 || skb->len < need ||
++                m->param_len > len)
++                goto bad;
++        } else if ((type & 0x7f) == USB_TYPE_CFG_DATA_CFM && len < 8)
++            goto bad;
++    }
++    if (skb->len >= need)
++        return true;
++bad:
++    if (printk_ratelimit())
++        printk("aic8800: damaged message dropped, %u bytes\n", skb->len);
++    return false;
++}
++
+ int aicwf_bus_init(uint bus_hdrlen, struct device *dev)
+ {
+     int ret = 0;
+@@ -118,8 +170,8 @@ int aicwf_bus_init(uint bus_hdrlen, struct device *dev)
+     bus_if->busrx_thread = kthread_run(sdio_busrx_thread, (void *)bus_if->bus_priv.sdio->rx_priv, "aicwf_busrx_thread");
+ #endif
+ #ifdef AICWF_USB_SUPPORT
+-    bus_if->busrx_thread = kthread_run(usb_busrx_thread, (void *)bus_if->bus_priv.usb->rx_priv, "aicwf_busrx_thread");
+-    bus_if->bustx_thread = kthread_run(usb_bustx_thread, (void *)bus_if, "aicwf_bustx_thread");
++    bus_if->busrx_thread = box_hold(kthread_run(usb_busrx_thread, (void *)bus_if->bus_priv.usb->rx_priv, "aicwf_busrx_thread"));
++    bus_if->bustx_thread = box_hold(kthread_run(usb_bustx_thread, (void *)bus_if, "aicwf_bustx_thread"));
+ 
+ #if 1
+ 	//waiting for rx/tx thread init finish
+@@ -140,7 +192,7 @@ int aicwf_bus_init(uint bus_hdrlen, struct device *dev)
+ #ifdef CONFIG_USB_MSG_IN_EP
+ 	if(bus_if->bus_priv.usb->msg_in_pipe)
+ 	{
+-		bus_if->msg_busrx_thread = kthread_run(usb_msg_busrx_thread, (void *)bus_if->bus_priv.usb->rx_priv, "aicwf_msg_busrx_thread");
++		bus_if->msg_busrx_thread = box_hold(kthread_run(usb_msg_busrx_thread, (void *)bus_if->bus_priv.usb->rx_priv, "aicwf_msg_busrx_thread"));
+ 	}
+ #endif
+ 
+@@ -247,7 +299,7 @@ void aicwf_bus_deinit(struct device *dev)
+ 
+ 
+ 		complete_all(&bus_if->bustx_trgg);
+-        kthread_stop(bus_if->bustx_thread);
++        box_stop(bus_if->bustx_thread);
+         bus_if->bustx_thread = NULL;
+     }
+ 
+@@ -731,20 +783,16 @@ int aicwf_process_rxframes(struct aicwf_rx_priv *rx_priv)
+ 	        data = skb->data;
+ 	        pkt_len = (*skb->data | (*(skb->data + 1) << 8));
+ 	        //printk("p:%d, s:%d , %x\n", pkt_len, skb->len, data[2]);
+-#ifndef CONFIG_USB_RX_REASSEMBLE
+-	        if (pkt_len > 1600) {
+-	            dev_kfree_skb(skb);
+-	            atomic_dec(&rx_priv->rx_cnt);
+-	                continue;
+-	        }
+-#endif
++	        /* damaged: the rest of this bundle can't be trusted. Don't stay in this loop for ever */
++	        if (pkt_len > 1600 || !box_rx_whole(skb))
++	            break;
+ 	        if((skb->data[2] & USB_TYPE_CFG) != USB_TYPE_CFG) { // type : data
+ 				aggr_len = pkt_len + RX_HWHRD_LEN;
+ 				adjust_len = aggr_len;
+ 	            skb_inblock = __dev_alloc_skb(aggr_len + CCMP_OR_WEP_INFO, GFP_KERNEL);//8 is for ccmp mic or wep icv
+ 	            if(skb_inblock == NULL){
+ 	                txrx_err("no more space! skip!\n");
+-	                skb_pull(skb, adjust_len);
++	                box_pull(skb, adjust_len);
+ 	                continue;
+ 	            }
+ 
+@@ -754,7 +802,7 @@ int aicwf_process_rxframes(struct aicwf_rx_priv *rx_priv)
+ 
+ 				///TODO: here need to add rx data process
+ 
+-				skb_pull(skb, adjust_len);
++				box_pull(skb, adjust_len);
+ 
+ 	        }
+ 	        else { //  type : config
+@@ -782,7 +830,7 @@ int aicwf_process_rxframes(struct aicwf_rx_priv *rx_priv)
+ 	                rwnx_rx_handle_print(rx_priv->usbdev->rwnx_hw, msg + 4, aggr_len);
+ 
+ 
+-	            skb_pull(skb, adjust_len+4);
++	            box_pull(skb, adjust_len+4);
+ 	            kfree(msg);
+ 
+ 				}
+@@ -816,6 +864,11 @@ int aicwf_process_rxframes(struct aicwf_rx_priv *rx_priv)
+ 	                continue;
+ 	        }
+ #endif
++	        if (!box_rx_whole(skb)) {
++	            dev_kfree_skb(skb);
++	            atomic_dec(&rx_priv->rx_cnt);
++	            continue;
++	        }
+ 
+ 	        if((skb->data[2] & USB_TYPE_CFG) != USB_TYPE_CFG) { // type : data
+ 				rwnx_rxdataind_aicwf(rx_priv->usbdev->rwnx_hw, skb, (void *)rx_priv);
+@@ -886,6 +939,11 @@ int aicwf_process_msg_rxframes(struct aicwf_rx_priv *rx_priv)
+         data = skb->data;
+         pkt_len = (*skb->data | (*(skb->data + 1) << 8));
+         //printk("p:%d, s:%d , %x\n", pkt_len, skb->len, data[2]);
++        if (!box_rx_whole(skb)) {
++            dev_kfree_skb(skb);
++            atomic_dec(&rx_priv->msg_rx_cnt);
++            continue;
++        }
+ #if 0 //amsdu > 1600
+ 	if (pkt_len > 1600) {
+             dev_kfree_skb(skb);
+@@ -1065,14 +1123,14 @@ void aicwf_rx_deinit(struct aicwf_rx_priv* rx_priv)
+ #endif
+     if (rx_priv->usbdev->bus_if->busrx_thread) {
+         complete_all(&rx_priv->usbdev->bus_if->busrx_trgg);
+-		kthread_stop(rx_priv->usbdev->bus_if->busrx_thread);
++		box_stop(rx_priv->usbdev->bus_if->busrx_thread);
+         rx_priv->usbdev->bus_if->busrx_thread = NULL;
+     }
+ #ifdef CONFIG_USB_MSG_IN_EP
+ 	if(rx_priv->usbdev->msg_in_pipe){
+ 		if (rx_priv->usbdev->bus_if->msg_busrx_thread) {
+ 			complete_all(&rx_priv->usbdev->bus_if->msg_busrx_trgg);
+-			kthread_stop(rx_priv->usbdev->bus_if->msg_busrx_thread);
++			box_stop(rx_priv->usbdev->bus_if->msg_busrx_thread);
+ 			rx_priv->usbdev->bus_if->msg_busrx_thread = NULL;
+ 		}
+ 	}
+diff --git a/Linux/aic8800_linux_driver/drivers/aic8800/aic8800_fdrv/aicwf_usb.c b/Linux/aic8800_linux_driver/drivers/aic8800/aic8800_fdrv/aicwf_usb.c
+index 986554b..2b3aede 100644
+--- a/Linux/aic8800_linux_driver/drivers/aic8800/aic8800_fdrv/aicwf_usb.c
++++ b/Linux/aic8800_linux_driver/drivers/aic8800/aic8800_fdrv/aicwf_usb.c
+@@ -254,6 +254,19 @@ static void aicwf_usb_tx_complete(struct urb *urb)
+ 
+ void aicwf_usb_rx_submit_all_urb_(struct aic_usb_dev *usb_dev);
+ 
++/* A lost transfer is not the same as a stick that was pulled out: listen again. Not for ever, then it really is gone. */
++static atomic_t box_errors = ATOMIC_INIT(0);
++static bool box_try_again(struct aic_usb_dev *usb_dev, int status)
++{
++    if (status != -EPROTO && status != -EILSEQ && status != -ETIME && status != -EOVERFLOW)
++        return false;
++    if (usb_dev->state != USB_UP_ST || atomic_inc_return(&box_errors) > 200)
++        return false;
++    if (printk_ratelimit())
++        printk("aic8800: usb error %d, trying again\n", status);
++    return true;
++}
++
+ #ifdef CONFIG_PREALLOC_RX_SKB
+ static void aicwf_usb_rx_complete(struct urb *urb)
+     {
+@@ -377,6 +390,10 @@ static void aicwf_usb_rx_complete(struct urb *urb)
+     if (urb->status != 0 || !urb->actual_length) {
+         aicwf_dev_skb_free(skb);
+         aicwf_usb_rx_buf_put(usb_dev, usb_buf);
++		if (box_try_again(usb_dev, urb->status)) {
++			aicwf_usb_rx_submit_all_urb_(usb_dev);
++			return;
++		}
+ 		if(urb->status < 0){
+ 			AICWFDBG(LOGDEBUG, "%s urb->status:%d \r\n", __func__, urb->status);
+ 
+@@ -538,6 +555,7 @@ static void aicwf_usb_rx_complete(struct urb *urb)
+ #endif
+         }
+ 
++        atomic_set(&box_errors, 0);
+         spin_lock_irqsave(&rx_priv->rxqlock, flags);
+         if(!aicwf_rxframe_enqueue(usb_dev->dev, &rx_priv->rxq, skb)){
+             spin_unlock_irqrestore(&rx_priv->rxqlock, flags);
+@@ -596,6 +614,10 @@ static void aicwf_usb_msg_rx_complete(struct urb *urb)
+         aicwf_dev_skb_free(skb);
+         aicwf_usb_msg_rx_buf_put(usb_dev, usb_buf);
+ 
++		if (box_try_again(usb_dev, urb->status)) {
++			aicwf_usb_msg_rx_submit_all_urb_(usb_dev);
++			return;
++		}
+ 		if(urb->status < 0){
+ 			AICWFDBG(LOGDEBUG, "%s urb->status:%d \r\n", __func__, urb->status);
+ 			return;
+diff --git a/Linux/aic8800_linux_driver/drivers/aic8800/aic8800_fdrv/rwnx_msg_rx.c b/Linux/aic8800_linux_driver/drivers/aic8800/aic8800_fdrv/rwnx_msg_rx.c
+index fb19bf4..75bb4e6 100644
+--- a/Linux/aic8800_linux_driver/drivers/aic8800/aic8800_fdrv/rwnx_msg_rx.c
++++ b/Linux/aic8800_linux_driver/drivers/aic8800/aic8800_fdrv/rwnx_msg_rx.c
+@@ -1644,6 +1644,20 @@ void rwnx_rx_handle_msg(struct rwnx_hw *rwnx_hw, struct ipc_e2a_msg *msg)
+ 	//	MSG_I(msg->id),
+ 	//	rwnx_id2str[MSG_T(msg->id)][MSG_I(msg->id)]);
+ 	
++    static const u8 count[ARRAY_SIZE(msg_hdlrs)] = {     /* how many messages each part knows */
++        [TASK_MM] = MSG_I(MM_MAX), [TASK_DBG] = MSG_I(DBG_MAX),
++#ifdef CONFIG_RWNX_FULLMAC
++        [TASK_TDLS] = MSG_I(TDLS_MAX), [TASK_SCANU] = MSG_I(SCANU_MAX), [TASK_ME] = MSG_I(ME_MAX),
++        [TASK_SM] = MSG_I(SM_MAX), [TASK_APM] = MSG_I(APM_MAX), [TASK_MESH] = MSG_I(MESH_MAX),
++#endif
++    };
++
++    if (MSG_T(msg->id) >= ARRAY_SIZE(msg_hdlrs) || !msg_hdlrs[MSG_T(msg->id)] ||
++        MSG_I(msg->id) >= count[MSG_T(msg->id)]) {
++        if (printk_ratelimit())
++            printk("aic8800: unknown message 0x%x dropped\n", msg->id);
++        return;
++    }
+     rwnx_hw->cmd_mgr->msgind(rwnx_hw->cmd_mgr, msg,
+                             msg_hdlrs[MSG_T(msg->id)][MSG_I(msg->id)]);
+ }
+diff --git a/Linux/aic8800_linux_driver/drivers/aic8800/aic8800_fdrv/rwnx_rx.c b/Linux/aic8800_linux_driver/drivers/aic8800/aic8800_fdrv/rwnx_rx.c
+index 07df562..21ce9cc 100644
+--- a/Linux/aic8800_linux_driver/drivers/aic8800/aic8800_fdrv/rwnx_rx.c
++++ b/Linux/aic8800_linux_driver/drivers/aic8800/aic8800_fdrv/rwnx_rx.c
+@@ -475,7 +475,8 @@ static bool rwnx_rx_data_skb(struct rwnx_hw *rwnx_hw, struct rwnx_vif *rwnx_vif,
+         count = skb_queue_len(&list);
+         if (count > ARRAY_SIZE(rwnx_hw->stats.amsdus_rx))
+             count = ARRAY_SIZE(rwnx_hw->stats.amsdus_rx);
+-        rwnx_hw->stats.amsdus_rx[count - 1]++;
++        if (count > 0)     /* damaged ones give nothing */
++            rwnx_hw->stats.amsdus_rx[count - 1]++;
+     } else {
+         rwnx_hw->stats.amsdus_rx[0]++;
+         __skb_queue_head(&list, skb);
+@@ -2136,6 +2137,10 @@ check_len_update:
+                     break;
+             }
+ 
++            if (skb->len < pull_len) {     /* damaged */
++                dev_kfree_skb(skb);
++                goto end;
++            }
+             skb_pull(skb, pull_len);
+             skb_push(skb, 14);
+ 			//fill 802.3 header
+@@ -2160,11 +2165,15 @@ check_len_update:
+             if (hw_rxhdr->flags_sta_idx != RWNX_INVALID_STA) {
+                 struct rwnx_sta *sta;
+ 
++                if (hw_rxhdr->flags_sta_idx >= ARRAY_SIZE(rwnx_hw->sta_table)) {     /* damaged */
++                    dev_kfree_skb(skb);
++                    goto end;
++                }
+                 sta = &rwnx_hw->sta_table[hw_rxhdr->flags_sta_idx];
+                 rwnx_rx_statistic(rwnx_hw, hw_rxhdr, sta);
+ 
+                 if (sta->vlan_idx != rwnx_vif->vif_index) {
+-                    rwnx_vif = rwnx_hw->vif_table[sta->vlan_idx];
++                    rwnx_vif = sta->vlan_idx < ARRAY_SIZE(rwnx_hw->vif_table) ? rwnx_hw->vif_table[sta->vlan_idx] : NULL;
+                     if (!rwnx_vif) {
+                         dev_kfree_skb(skb);
+                         goto end;
+diff --git a/Linux/aic8800_linux_driver/drivers/aic8800/aic_load_fw/aic_txrxif.c b/Linux/aic8800_linux_driver/drivers/aic8800/aic_load_fw/aic_txrxif.c
+index 6bbe19f..775d517 100644
+--- a/Linux/aic8800_linux_driver/drivers/aic8800/aic_load_fw/aic_txrxif.c
++++ b/Linux/aic8800_linux_driver/drivers/aic8800/aic_load_fw/aic_txrxif.c
+@@ -26,6 +26,20 @@
+ #include "aicbluetooth.h"
+ #include "aicbluetooth_cmds.h"
+ 
++/* keep a reference: when a thread crashes, stopping it must still be safe */
++static struct task_struct *box_hold(struct task_struct *t)
++{
++    if (!IS_ERR(t))
++        get_task_struct(t);
++    return t;
++}
++
++static void box_stop(struct task_struct *t)
++{
++    kthread_stop(t);
++    put_task_struct(t);
++}
++
+ int aicwf_bus_init(uint bus_hdrlen, struct device *dev)
+ {
+     int ret = 0;
+@@ -59,8 +73,8 @@ int aicwf_bus_init(uint bus_hdrlen, struct device *dev)
+     bus_if->busrx_thread = kthread_run(sdio_busrx_thread, (void *)bus_if->bus_priv.sdio->rx_priv, "aicwf_busrx_thread");
+ #endif
+ #ifdef AICWF_USB_SUPPORT
+-    bus_if->bustx_thread = kthread_run(usb_bustx_thread, (void *)bus_if, "aicwf_bustx_thread");
+-    bus_if->busrx_thread = kthread_run(usb_busrx_thread, (void *)bus_if->bus_priv.usb->rx_priv, "aicwf_busrx_thread");
++    bus_if->bustx_thread = box_hold(kthread_run(usb_bustx_thread, (void *)bus_if, "aicwf_bustx_thread"));
++    bus_if->busrx_thread = box_hold(kthread_run(usb_busrx_thread, (void *)bus_if->bus_priv.usb->rx_priv, "aicwf_busrx_thread"));
+ #endif
+ 
+     if (IS_ERR(bus_if->bustx_thread)) {
+@@ -116,7 +130,7 @@ void aicwf_bus_deinit(struct device *dev)
+ 
+     if (bus_if->bustx_thread) {
+         complete_all(&bus_if->bustx_trgg);
+-        kthread_stop(bus_if->bustx_thread);
++        box_stop(bus_if->bustx_thread);
+         bus_if->bustx_thread = NULL;
+     }
+     printk("exit %s\n", __func__);
+@@ -320,7 +334,7 @@ void aicwf_rx_deinit(struct aicwf_rx_priv* rx_priv)
+     if (rx_priv->usbdev->bus_if->busrx_thread) {
+         complete_all(&rx_priv->usbdev->bus_if->busrx_trgg);
+         send_sig(SIGTERM, rx_priv->usbdev->bus_if->busrx_thread, 1);
+-        kthread_stop(rx_priv->usbdev->bus_if->busrx_thread);
++        box_stop(rx_priv->usbdev->bus_if->busrx_thread);
+         rx_priv->usbdev->bus_if->busrx_thread = NULL;
+     }
+ 
+diff --git a/Linux/aic8800_linux_driver/drivers/aic8800/aic_load_fw/aicbluetooth_cmds.c b/Linux/aic8800_linux_driver/drivers/aic8800/aic_load_fw/aicbluetooth_cmds.c
+index 229b5ce..4c8305b 100644
+--- a/Linux/aic8800_linux_driver/drivers/aic8800/aic_load_fw/aicbluetooth_cmds.c
++++ b/Linux/aic8800_linux_driver/drivers/aic8800/aic_load_fw/aicbluetooth_cmds.c
+@@ -359,8 +359,30 @@ int rwnx_send_dbg_mem_mask_write_req(struct aic_usb_dev *usbdev, u32 mem_addr,
+ 
+ 
+ 
++static int box_block_write(struct aic_usb_dev *usbdev, u32 mem_addr, u32 mem_size, u32 *mem_data);
++
++/* one lost piece must not spoil the whole firmware: send the same piece again */
+ int rwnx_send_dbg_mem_block_write_req(struct aic_usb_dev *usbdev, u32 mem_addr,
+                                       u32 mem_size, u32 *mem_data)
++{
++    struct rwnx_cmd_mgr *mgr = &usbdev->cmd_mgr;
++    int tries, ret;
++
++    for (tries = 1; ; tries++) {
++        ret = box_block_write(usbdev, mem_addr, mem_size, mem_data);
++        if (mgr->state != RWNX_CMD_MGR_STATE_CRASHED)
++            return ret;
++        if (tries == 4 || usbdev->state != USB_UP_ST)
++            return ret ? ret : -ETIMEDOUT;
++        printk("aic8800: piece %x got lost, sending it again (%d)\n", mem_addr, tries);
++        msleep(100);
++        spin_lock_bh(&mgr->lock);
++        mgr->state = RWNX_CMD_MGR_STATE_INITED;
++        spin_unlock_bh(&mgr->lock);
++    }
++}
++
++static int box_block_write(struct aic_usb_dev *usbdev, u32 mem_addr, u32 mem_size, u32 *mem_data)
+ {
+     struct dbg_mem_block_write_req *mem_blk_write_req;
+ 

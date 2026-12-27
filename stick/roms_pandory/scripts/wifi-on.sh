@@ -31,12 +31,13 @@ parts() {    # the files a driver needs, in the right order
 LOADED="8812au 8821au 8821cu 88x2bu 8188eu rtl8192cu rtl8192c_common rtl_usb rtlwifi rt2800usb rt2800lib rt2x00usb rt2x00lib mt7601u mac80211 aic8800_fdrv aic_load_fw"      # to unload, last one first
 dev() { for D in "$SYS"/class/net/*; do [ -e "$D/phy80211" ] && echo "${D##*/}"; done | head -n 1; }
 get() { tr -d '\r' < "$C" | sed -n "s/^$1=//p" | head -n 1; }
-kern() { { echo "--- kernel"; dmesg | tail -n "$1"; echo "---"; } >> "$L"; }
+kern() { { echo "--- kernel"; dmesg | grep -v "key: " | tail -n "$1"; echo "---"; } >> "$L"; }
 limit() {   # limit SECONDS COMMAND...: a stuck driver must not hold up the script for ever
     M=$1; shift; "$@" >> "$L" 2>&1 & K=$!; N3=0
     while kill -0 "$K" 2> /dev/null; do N3=$((N3+1)); [ "$N3" -gt "$M" ] && { say "no answer from: $*"; return 1; }; sleep "$Z"; done; wait "$K"
 }
-load() { "$T/boxtool" insmod "$@" >> "$L" 2>&1 || { WHY="${1##*/} did not load"; return 1; }; }
+load() {    # with a time limit: a driver that hangs must not stop everything
+    say "loading ${1##*/}"; limit "${LOADMAX:-60}" "$T/boxtool" insmod "$@" || { WHY="${1##*/} did not load"; return 1; }; }
 
 no_disk() {     # some sticks first show themselves as a small disk with Windows drivers: eject it
     nap 3; P=$(stick | cut -d' ' -f2)
@@ -56,12 +57,13 @@ device() {      # find the stick, switch it to wifi mode, load the driver
         no_disk
         N=0; while [ -z "$(stick)" ] || stick | grep -q '^a69c:57'; do N=$((N+1)); [ "$N" -ge 15 ] && { WHY="the wifi stick did not switch to wifi mode"; return 1; }; nap 1; done
     fi
-    say "stick: $(stick)"
+    say "stick: $(stick), driver: $([ "$K1" = "$T" ] && echo first || echo improved)"
     load "$T/cfg80211.ko" || return 1
-    load "$T/aic_load_fw.ko" "aic_fw_path=$T/fw" || return 1
+    cat "$K1"/aic*.ko "$T"/fw/* > /dev/null 2>&1; sync      # read everything first: less traffic on the USB while the stick gets its program
+    load "$K1/aic_load_fw.ko" "aic_fw_path=$T/fw" || return 1
     # after getting its program the stick comes back with its own number
     N=0; while ! stick | grep -qE "$READY"; do N=$((N+1)); [ "$N" -ge 15 ] && { WHY="the wifi stick did not accept its program"; return 1; }; nap 1; done
-    nap 1; load "$T/aic8800_fdrv.ko" ps_on=0 || return 1
+    nap 1; load "$K1/aic8800_fdrv.ko" ps_on=0 || return 1
     N=0; while IF=$(dev); [ -z "$IF" ]; do N=$((N+1)); [ "$N" -ge 20 ] && { WHY="no wifi device appeared"; return 1; }; nap 1; done
 }
 
@@ -123,8 +125,19 @@ umask 077
 # one at a time: wait while another wifi-on is still busy
 N=0; while [ -s "$R.pid" ] && kill -0 "$(cat "$R.pid")" 2> /dev/null; do [ "$N" = 0 ] && show "Wifi is already starting..." "" "One moment"; N=$((N+1)); [ "$N" -ge 240 ] && exit 1; sleep "$Z"; done
 echo $$ > "$R.pid"
+# the box restarts itself when a program hangs for 2 minutes, also when only the wifi driver hangs. Write it down instead
+KN="${KNOBS:-/proc/sys/kernel}"; { echo 0 > "$KN/hung_task_panic"; echo 45 > "$KN/hung_task_timeout_secs"; } 2> /dev/null
+# keep what is known about a crash: the log of a run that never finished, and the last words of the kernel
+# the improved driver, or the first one when that went wrong
+K1="$T/new"; [ -s "$K1/aic8800_fdrv.ko" ] && [ -s "$K1/aic_load_fw.ko" ] || K1="$T"
+[ -e "$PC/wifi-busy" ] && { K1="$T"; cat "$L"; echo "========== this run was cut off"; } >> "$H" 2> /dev/null
+if [ ! -e "$R-crash" ]; then : > "$R-crash"
+    for F in "${PST:-/sys/fs/pstore}"/*; do [ -s "$F" ] && { echo "--- ${F##*/}"; tail -n 250 "$F" | grep -av "key: "; }; done > "$R-crash.txt" 2> /dev/null
+    [ -s "$R-crash.txt" ] && cat "$R-crash.txt" > "$PC/last-crash.txt"; rm -f "$R-crash.txt"
+fi
+: > "$PC/wifi-busy"; sync
 [ "$(cat "$H" 2> /dev/null | wc -c)" -gt 400000 ] && { tail -c 200000 "$H" > "$H.new"; mv -f "$H.new" "$H"; }
-trap 'cat "$L" >> "$H"; echo "==========" >> "$H"; sync; rm -f "$R.pid"' EXIT
+trap 'cat "$L" >> "$H"; echo "==========" >> "$H"; rm -f "$PC/wifi-busy"; sync; rm -f "$R.pid"' EXIT
 : > "$L"; exec 2>> "$L"; say "started ${AUTO:+by the box}"
 
 show "Starting wifi..." "" "This takes about a minute"
@@ -149,7 +162,7 @@ if [ -n "$IP" ]; then say "already connected"; else
     until device && join; do
         say "attempt $TRY: $WHY"; tail -n 25 "$R-wpa.log" >> "$L" 2> /dev/null; kern 60
         [ "$TRY" -ge 3 ] && fail "$WHY"
-        TRY=$((TRY+1)); show "Starting wifi..." "" "$WHY" "Trying again ($TRY of 3)"
+        TRY=$((TRY+1)); [ "$TRY" = 3 ] && K1="$T"; show "Starting wifi..." "" "$WHY" "Trying again ($TRY of 3)"
         restart_stick || fail "$WHY"
     done
 fi

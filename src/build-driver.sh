@@ -16,9 +16,16 @@ km() { make -C "$W/k" HOSTCFLAGS="-O2 -fcommon -w" KCFLAGS="-w -fno-pic -Werror=
 cp "$SRC/kernel-4.4.159-dx3a.config" "$W/k/.config"
 (cd "$W/k" && scripts/config -e WIRELESS -m CFG80211 -d CFG80211_WEXT -d CFG80211_DEFAULT_PS -d RFKILL -d CFG80211_DEBUGFS -d CFG80211_INTERNAL_REGDB -d MAC80211 -d WLAN -d LOCALVERSION_AUTO)
 km olddefconfig; km modules_prepare; km M=net/wireless modules
-D="$W/aic/Linux/aic8800_linux_driver/drivers/aic8800"
-km M="$D" CONFIG_PLATFORM_UBUNTU=n KCPPFLAGS="-include $SRC/compat-4.4.h" KBUILD_EXTRA_SYMBOLS="$W/k/net/wireless/Module.symvers" modules
-for M in "$W/k/net/wireless/cfg80211.ko" "$D/aic_load_fw/aic_load_fw.ko" "$D/aic8800_fdrv/aic8800_fdrv.ko"; do arm-linux-gnueabihf-strip --strip-debug -o "$OUT/${M##*/}" "$M"; echo "built ${M##*/}"; done
+# the maker's driver, and the improved one in new/ with aic8800-box.patch (see the README). wifi-on falls back to the first
+aic() {     # aic SOURCE OUTPUT
+    D="$1/Linux/aic8800_linux_driver/drivers/aic8800"; mkdir -p "$2"
+    km M="$D" CONFIG_PLATFORM_UBUNTU=n KCPPFLAGS="-include $SRC/compat-4.4.h" KBUILD_EXTRA_SYMBOLS="$W/k/net/wireless/Module.symvers" modules
+    for M in "$D/aic_load_fw/aic_load_fw.ko" "$D/aic8800_fdrv/aic8800_fdrv.ko"; do arm-linux-gnueabihf-strip --strip-debug -o "$2/${M##*/}" "$M"; echo "built $2/${M##*/}"; done
+}
+arm-linux-gnueabihf-strip --strip-debug -o "$OUT/cfg80211.ko" "$W/k/net/wireless/cfg80211.ko"; echo "built cfg80211.ko"
+[ -d "$W/aic-new" ] || { git clone "$W/aic" "$W/aic-new"; git -C "$W/aic-new" checkout -q "$DRIVER"; git -C "$W/aic-new" apply "$SRC/aic8800-box.patch"; }
+aic "$W/aic" "$OUT"
+aic "$W/aic-new" "$OUT/new"
 
 # UNTESTED drivers for other chips, from the same kernel. Nothing may be switched on that changes the kernel itself (WIRELESS_EXT, LEDS_TRIGGERS).
 (cd "$W/k" && scripts/config -e WLAN -m MAC80211 -d MAC80211_LEDS -d MAC80211_DEBUGFS -d MAC80211_MESH -m RT2X00 -m RT2800USB -e RT2800USB_RT33XX -e RT2800USB_RT35XX \

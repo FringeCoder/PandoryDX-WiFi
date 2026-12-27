@@ -1,35 +1,8 @@
---- svr-authpubkey.c
-+++ svr-authpubkey.c
-@@ -458,22 +458,12 @@
- 		dropbear_exit("Failed to set euid");
- 	}
- #endif
--	/* check file permissions, also whether file exists */
--	if (checkpubkeyperms() == DROPBEAR_FAILURE) {
--		TRACE(("bad authorized_keys permissions, or file doesn't exist"))
--	} else {
--		/* we don't need to check pw and pw_dir for validity, since
--		 * its been done in checkpubkeyperms. */
--		len = strlen(ses.authstate.pw_dir);
--		/* allocate max required pathname storage,
--		 * = path + "/.ssh/authorized_keys" + '\0' = pathlen + 22 */
--		filename = m_malloc(len + 22);
--		snprintf(filename, len + 22, "%s/.ssh/authorized_keys",
--					ses.authstate.pw_dir);
--
-+	/* Pandora Box: the system is read-only, so the keys are in a file on the stick. Only root may log in. */
-+	if (ses.authstate.pw_uid == 0 && getenv("BOX_KEYS")) {
-+		filename = m_strdup(getenv("BOX_KEYS"));
- 		authfile = fopen(filename, "r");
- 		if (!authfile) {
--			TRACE(("checkpubkey: failed opening %s: %s", filename, strerror(errno)))
-+			dropbear_log(LOG_WARNING, "cannot open %s", filename);
- 		}
- 	}
- #if DROPBEAR_SVR_MULTIUSER
---- svr-auth.c
-+++ svr-auth.c
-@@ -325,6 +325,7 @@
+diff --git a/src/svr-auth.c b/src/svr-auth.c
+index ca19382..820df91 100644
+--- a/src/svr-auth.c
++++ b/src/svr-auth.c
+@@ -325,6 +325,7 @@ static int checkusername(const char *username, unsigned int userlen) {
  	}
  	/* no matching shell */
  	endusershell();
@@ -37,3 +10,37 @@
  	TRACE(("no matching shell"))
  	ses.authstate.checkusername_failed = 1;
  	dropbear_log(LOG_WARNING, "User '%s' has invalid shell, rejected",
+diff --git a/src/svr-authpubkey.c b/src/svr-authpubkey.c
+index 4abcdc4..d4a323e 100644
+--- a/src/svr-authpubkey.c
++++ b/src/svr-authpubkey.c
+@@ -464,24 +464,12 @@ static int checkpubkey(const char* keyalgo, unsigned int keyalgolen,
+ 		dropbear_exit("Failed to set euid");
+ 	}
+ #endif
+-	/* check file permissions, also whether file exists */
+-	if (checkpubkeyperms() == DROPBEAR_FAILURE) {
+-		TRACE(("bad authorized_keys permissions, or file doesn't exist"))
+-	} else {
+-		int fd;
+-		/* we don't need to check pw and pw_dir for validity, since
+-		 * its been done in checkpubkeyperms. */
+-		filename = authorized_keys_filepath();
+-		fd = open(filename, O_RDONLY | O_NONBLOCK);
+-		if (fd >= 0) {
+-			authfile = fdopen(fd, "r");
+-			if (!authfile) {
+-				/* fdopen could fail with ENOMEM */
+-				m_close(fd);
+-			}
+-		}
++	/* Pandora Box: the system is read-only, so the keys are in a file on the stick. Only root may log in. */
++	if (ses.authstate.pw_uid == 0 && getenv("BOX_KEYS")) {
++		filename = m_strdup(getenv("BOX_KEYS"));
++		authfile = fopen(filename, "r");
+ 		if (!authfile) {
+-			TRACE(("checkpubkey: failed opening %s: %s", filename, strerror(errno)))
++			dropbear_log(LOG_WARNING, "cannot open %s", filename);
+ 		}
+ 	}
+ #if DROPBEAR_SVR_MULTIUSER

@@ -5,9 +5,10 @@ WiFi for a Pandora Box DX arcade cabinet that runs PandoryDX.
 Copy games to the box from your browser instead of carrying the USB stick back and forth.
 
 - **WiFi starts by itself** about a minute after you switch the box on.
-- **A web page on the box** to add and delete games and to restart the box.
+- **A web page on the box** to add and delete games, to choose settings for each Amiga game and to restart the box.
 - **SSH** for those who want it, with a key file only.
 - **It looks after itself.** The box checks the connection every 10 seconds and repairs it. A WiFi stick that hangs is restarted.
+- **An improved driver** for the AIC8800D80 chip, because the maker's own could crash the box. See [The improved driver](#the-improved-driver).
 - **Nothing is installed on the SD card.** Everything is on the USB stick. Delete one folder to stop it.
 
 This is a young project, made for and tested on **one** cabinet. Make a backup of your USB stick first.
@@ -64,7 +65,7 @@ All other chips, including RTL8814AU, RTL8188FU, RTL8188GU and other WiFi 6 chip
 
 The game stick and the WiFi stick both need a USB port. If you have only one free, use a USB hub.
 
-- A small hub without its own power supply works on the test cabinet.
+- A small hub without its own power supply is used in the test cabinet. It works, but the box's USB loses a message now and then. Whether power is the cause is not known.
 - WiFi sticks can need a lot of power for a moment. If the log says `the wifi stick disappeared`, use a hub **with** its own power supply.
 
 ### Your network
@@ -130,6 +131,13 @@ From the next start on, WiFi comes on by itself. You only need **wifi-on** to se
 
 `http://pandora.local` may work too, but not in every network.
 
+### Amiga games
+
+These need [PandoryDX-Amiga](https://github.com/FringeCoder/PandoryDX-Amiga) on the box.
+
+- **No zipping needed.** Drop an `.lha`, `.hdf` or `.adf` on the page as you downloaded it. The page makes the zip, and puts the disks of one game together.
+- **Settings for each game.** In an Amiga folder, every game has a **Settings** button next to *Delete*. There you choose the emulator, the Amiga model, the look of the screen (scanlines) and how often the picture is drawn. They work the next time you start the game. More settings are in the game itself: hold **D + E**.
+
 ## SSH (optional)
 
 SSH is off until you add a key. There are no password logins.
@@ -148,7 +156,7 @@ You are `root`, so you can delete anything on the stick and the SD card.
 
 ## If it doesn't work
 
-The screen shows why. The same text is in `pandory_config/wifi-log.txt` (last run) and `wifi-history.txt` (all runs) on the USB stick.
+The screen shows why. The same text is in `pandory_config/wifi-log.txt` (last run) and `wifi-history.txt` (all runs) on the USB stick. After a crash there can be a `last-crash.txt` too.
 
 | Message | What to do |
 |---|---|
@@ -160,11 +168,21 @@ The screen shows why. The same text is in `pandory_config/wifi-log.txt` (last ru
 | `the wifi stick is stuck`, `does not answer`, `the driver is stuck` | Switch the power off for 10 seconds, so the WiFi stick loses its power |
 | `... has an unknown chip` | The stick left its disk mode, but there is no driver for its chip |
 | `the wifi stick disappeared` | Use a hub with its own power supply |
+| `the router does not answer` (in the history) | Often the box is just busy. After about 3 minutes WiFi is started again |
 | `network not found` | Check `name=` in `wifi.txt` |
 | `login refused` | Check `password=`, or the signal is weak |
 | `the router gave no address` | Restart your router, or check that it still has free addresses |
 
-The logs don't contain your WiFi password, but they can show your network name. Remove that before you post a log.
+The logs don't contain your WiFi password, but they can show your network name. Remove that before you post a log. Logs from before 26 December 2026 can also have lines with `key:` in them. Those are temporary keys; remove these lines too.
+
+## Update from an older version
+
+Copy these from the `stick` folder over the ones on your USB stick, and restart the box:
+
+- `pandory_config/wifi` (your firmware, SSH keys and logs in it stay, if you choose *merge* and not *replace the folder*)
+- `roms_pandory/scripts/wifi-on.sh`
+
+**Don't copy `pandory_config/wifi.txt`**, or you have to fill in your WiFi again.
 
 ## Stop or remove it
 
@@ -176,7 +194,7 @@ The logs don't contain your WiFi password, but they can show your network name. 
 - Use this only on a home network you trust. Never open it to the internet.
 - The web page has a password but no encryption (`http`).
 - Your WiFi password is on the USB stick as readable text. Remember that when you lend out or copy the stick.
-- The web page can only reach the game folders, not the scripts.
+- The web page can only reach the game folders and the settings of the Amiga games, not the scripts.
 
 ## How it works
 
@@ -185,16 +203,30 @@ The logs don't contain your WiFi password, but they can show your network name. 
 | `pandory/pandory` | PandoryDX looks for this file on the stick at start-up. It puts the real Pandory from the SD card in place and starts WiFi in the background |
 | `roms_pandory/scripts/wifi-on.sh` | Switches the stick to WiFi mode, loads the driver, logs in, starts the web page and SSH |
 | `wifi-watch.sh` | Checks and repairs the connection |
-| `cfg80211.ko`, `aic_load_fw.ko`, `aic8800_fdrv.ko` | WiFi for kernel 4.4.159 |
+| `cfg80211.ko`, `aic_load_fw.ko`, `aic8800_fdrv.ko` | WiFi for kernel 4.4.159, with the maker's own driver |
+| `new/` | The improved driver, which is tried first |
 | `other/` | Untested: drivers and firmware for other chips, and `sticks.txt` that says which USB number needs which driver |
 | `wpa_supplicant`, `dropbear` | WiFi login and SSH |
 | `boxweb`, `boxshow`, `boxtool` | Web page, text on the screen, small helper |
+
+### The improved driver
+
+On the test cabinet the USB sometimes loses a message between the box and the WiFi stick (`reason is unknown` in the kernel log). The maker's driver could not deal with that. Depending on the moment, WiFi did not start, stopped, or the whole box restarted. The improved driver (`src/aic8800-box.patch`):
+
+- sends a lost piece of the firmware again, instead of giving up;
+- drops damaged and unknown messages, instead of crashing on them;
+- keeps listening after a USB error, instead of acting as if the stick was pulled out;
+- can always be stopped and started again, also after a crash.
+
+It was tested with an imitation WiFi stick that loses and damages messages on purpose, and since 27 December 2026 it is used on one real cabinet. That is still short. So **wifi-on** goes back to the maker's driver by itself at the third attempt, or when the last run was cut off. The log says `driver: improved` or `driver: first`. To always use the maker's driver, delete the folder `pandory_config/wifi/new`.
+
+The box's kernel restarts the box when any program hangs for 2 minutes. **wifi-on** switches that off until the next start, so a hanging driver no longer resets your game.
 
 ### Build it yourself
 
 On Ubuntu 24.04:
 
-- `src/build-driver.sh` builds the driver. `src/kernel-4.4.159-dx3a.config` is the kernel configuration of the test box. For another kernel version, change `KERNEL` in the script and use the configuration of that box (`/proc/config.gz`).
+- `src/build-driver.sh` builds the drivers, both the maker's and the improved one. `src/kernel-4.4.159-dx3a.config` is the kernel configuration of the test box. For another kernel version, change `KERNEL` in the script and use the configuration of that box (`/proc/config.gz`).
 - `src/build-tools.sh` builds the programs.
 
 ## Credits and licences
@@ -204,9 +236,9 @@ This project is under the GNU GPL version 2, see [LICENSE](LICENSE). It includes
 - [Linux kernel for Rockchip](https://github.com/rockchip-linux/kernel), commit `8f3cd5ef`: `cfg80211.ko` and the MediaTek, Ralink and RTL8192CU drivers in `other/`, GPL version 2.
 - Realtek's drivers, marked by their maker as GPL, with the firmware inside: [8821au](https://github.com/morrownr/8821au-20210708), [8812au](https://github.com/morrownr/8812au-20210820), [8821cu](https://github.com/morrownr/8821cu-20210916) and [88x2bu](https://github.com/morrownr/88x2bu-20210702), kept up to date by morrownr and others, and [8188eus](https://github.com/aircrack-ng/rtl8188eus) by aircrack-ng. The exact versions, and one small change in the last, are in `src/build-driver.sh`.
 - Firmware in `other/fw`, unchanged from [linux-firmware](https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git): `rt2870.bin` and `mt7601u.bin` by Ralink/MediaTek, `rtl8192cufw*.bin` by Realtek. Not GPL, but free to share under the makers' terms, see the `LICENCE.*` files in [licenses](licenses).
-- AIC8800 driver by AICSemi, from [saarp/CM762_Driver](https://github.com/saarp/CM762_Driver), commit `c04c75d`: marked by its maker as GPL. Built with `src/compat-4.4.h`, otherwise unchanged.
+- AIC8800 driver by AICSemi, from [saarp/CM762_Driver](https://github.com/saarp/CM762_Driver), commit `c04c75d`: marked by its maker as GPL. Built with `src/compat-4.4.h`. The one in `new/` is changed with `src/aic8800-box.patch`.
 - [wpa_supplicant](https://w1.fi/wpa_supplicant/) 2.10, BSD licence.
-- [Dropbear](https://matt.ucc.asn.au/dropbear/dropbear.html) 2022.83, MIT-style licence, changed with `src/dropbear-box.patch`.
+- [Dropbear](https://matt.ucc.asn.au/dropbear/dropbear.html) 2026.95, MIT-style licence, changed with `src/dropbear-box.patch`.
 - [libnl](https://www.infradead.org/~tgr/libnl/) 3.7.0, LGPL version 2.1, inside `wpa_supplicant`.
 - The letters in `src/font.h` come from the default bitmap font in [Pillow](https://github.com/python-pillow/Pillow).
 - [Poligraf/pandorydx-binaries](https://github.com/Poligraf/pandorydx-binaries) showed that extra kernel modules work on this box.
